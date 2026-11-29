@@ -310,14 +310,13 @@ void MideaDehumComponent::control(const climate::ClimateCall& call) {
         reqFan = 40;
         break;
       case climate::CLIMATE_FAN_MEDIUM:
-        // V2 has no MEDIUM — map to HIGH (80). V1 uses 60.
-        reqFan = this->is_v2_active() ? 80 : 60;
+        reqFan = this->supports_medium_fan() ? 60 : 80;
         break;
       case climate::CLIMATE_FAN_HIGH:
         reqFan = 80;
         break;
       default:
-        reqFan = this->is_v2_active() ? 80 : 60;
+        reqFan = this->supports_medium_fan() ? 60 : 80;
         break;
     }
   }
@@ -507,7 +506,7 @@ void MideaDehumComponent::sendResetWaterLevel() {
     // V2 layout (matches v2_send_set_status byte positions)
     cmd[1] = s.powerOn ? 0x03 : 0x02;
     cmd[2] = (s.mode >= 1 && s.mode <= 4) ? (s.mode & 0x0F) : 3;
-    cmd[3] = (s.fanSpeed > 50) ? 0xD0 : 0xA8;
+    cmd[3] = this->encode_v2_fan_speed();
     cmd[7] = s.humiditySetpoint;
     cmd[9] = 0x10;  // pump off (safe default)
     cmd[15] = this->tank_level_;
@@ -543,14 +542,11 @@ void MideaDehumComponent::sendClimateState() {
     this->action = climate::CLIMATE_ACTION_IDLE;
   }
 
-  // Fan level mapping.
-  // V2 only has two speeds: ≤50 → LOW, >50 → HIGH.
-  // V1 has three: ≤50 → LOW, ≤70 → MEDIUM, >70 → HIGH.
+  // Fan capability is independent of the transport protocol. For three-speed
+  // appliances, preserve the middle level reported by the MCU.
   if (this->state_.fanSpeed <= 50) {
     this->fan_mode = climate::CLIMATE_FAN_LOW;
-  } else if (this->is_v2_active()) {
-    this->fan_mode = climate::CLIMATE_FAN_HIGH;
-  } else if (this->state_.fanSpeed <= 70) {
+  } else if (this->supports_medium_fan() && this->state_.fanSpeed <= 70) {
     this->fan_mode = climate::CLIMATE_FAN_MEDIUM;
   } else {
     this->fan_mode = climate::CLIMATE_FAN_HIGH;
@@ -635,12 +631,12 @@ climate::ClimateTraits MideaDehumComponent::traits() {
   t.add_supported_mode(climate::CLIMATE_MODE_OFF);
   t.add_supported_mode(climate::CLIMATE_MODE_DRY);
 
-  // Fan modes: V2 only supports Low/High. V1 supports Low/Medium/High.
-  // For auto-detect (version 0), advertise all three so HA offers the choice
-  // before the protocol locks in; V2's encoder maps MEDIUM→High anyway.
+  // An explicit fan count provides stable capabilities even before protocol
+  // discovery. Without it, retain the advertised modes of existing configs.
   t.add_supported_fan_mode(climate::CLIMATE_FAN_LOW);
   t.add_supported_fan_mode(climate::CLIMATE_FAN_HIGH);
-  if (this->user_protocol_version_ != 2) {
+  if (this->fan_speed_count_ == 3 ||
+      (this->fan_speed_count_ == 0 && this->user_protocol_version_ != 2)) {
     t.add_supported_fan_mode(climate::CLIMATE_FAN_MEDIUM);
   }
 

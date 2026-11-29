@@ -46,7 +46,7 @@ OBJS := test_harness.o \
         midea_dehum_protocol_v2.o \
         midea_dehum_protocol_auto.o
 
-.PHONY: all clean run-v1 run-v2 run-all test test-asan standalone
+.PHONY: all clean run-v1 run-v2 run-all test test-asan test-fan standalone
 
 all: test_harness
 
@@ -93,6 +93,9 @@ run-all: test_harness
 test: test_harness
 	./test_harness all
 
+test-fan: test_fan_capabilities_solo
+	./test_fan_capabilities_solo
+
 # ASAN: rebuild with address sanitizer and run
 test-asan: clean
 	$(MAKE) CXXFLAGS="-std=c++17 -fsanitize=address -g -O0"
@@ -104,7 +107,7 @@ STANDALONE_OBJS := midea_dehum.o midea_dehum_uart.o midea_dehum_features.o \
                   midea_dehum_state.o midea_dehum_protocol_v1.o \
                   midea_dehum_protocol_v2.o midea_dehum_protocol_auto.o
 
-standalone: test_handshake_solo test_commands_solo test_e2e_solo test_system_solo test_startup_solo test_scheduler_solo test_discovery_solo
+standalone: test_handshake_solo test_commands_solo test_e2e_solo test_system_solo test_startup_solo test_scheduler_solo test_discovery_solo test_fan_capabilities_solo
 
 test_%_solo: test_%.cpp fixtures.h mock_esphome.h $(STANDALONE_OBJS)
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $(DEFINES) -o $@ $< $(STANDALONE_OBJS)

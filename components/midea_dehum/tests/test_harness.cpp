@@ -22,6 +22,7 @@
 #include "test_e2e.cpp"
 #include "test_system.cpp"
 #include "test_startup.cpp"
+#include "test_fan_capabilities.cpp"
 #ifdef MIDEA_PROTOCOL_AUTO
 #include "test_discovery.cpp"
 #endif
@@ -158,6 +159,7 @@ int main(int argc, char** argv) {
 #endif
 
     total += run_startup_tests();
+    total += run_fan_capability_tests();
 
     printf("\\n=== Category 2: Command Tests ===\\n");
     total += run_test("2.1   Power ON/OFF", test_power);

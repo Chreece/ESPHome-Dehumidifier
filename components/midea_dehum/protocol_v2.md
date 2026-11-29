@@ -397,10 +397,18 @@ light brightness features were confirmed absent (bits 5-7 always 0 across all ca
 | 0xA8 | Low |
 | 0xD0 | High |
 
-> **Confirmed by probing:** V2 only supports two fan speeds. A raw byte probe
-> was performed sending values 0x00–0xFF to byte[13]; the device maps every
+> **Confirmed by probing on MAD50PS1QWT-A:** this model supports two fan speeds.
+> A raw byte probe was performed sending values 0x00–0xFF to byte[13]; the device maps every
 > value to one of two states using a threshold at ~60 (masked): ≤59 → Low
-> (0x28 reported), ≥60 → High (0x50 reported). No third speed exists.
+> (0x28 reported), ≥60 → High (0x50 reported). No third speed exists on that model.
+
+This is an appliance capability, not a restriction of the V2 transport. A
+Comfee CCDF capture reports `0x28`, `0x3C`, and `0x50` after physical fan-button
+changes while using V2 status frames. With `fan_speed_count: 3`, the component
+reports the middle value as Medium and writes `0xBC` for a Medium request,
+preserving the V2 high-bit convention. The CCDF capture establishes the three
+feedback values; the Medium command still requires on-device verification.
+Omitting the option preserves the existing two-speed V2 mapping.
 
 ### Target Humidity (Byte 17)
 

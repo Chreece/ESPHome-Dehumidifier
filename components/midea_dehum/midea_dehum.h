@@ -376,6 +376,19 @@ public:
            (this->protocol_ != nullptr && this->protocol_->version == 2);
   }
 
+  // A V2 appliance may have either two or three speeds. Keep the historical
+  // mapping unless its capabilities are explicitly configured in YAML.
+  void set_fan_speed_count(uint8_t count) { this->fan_speed_count_ = count; }
+  bool supports_medium_fan() const {
+    return this->fan_speed_count_ == 3 ||
+           (this->fan_speed_count_ == 0 && !this->is_v2_active());
+  }
+  uint8_t encode_v2_fan_speed() const {
+    if (this->state_.fanSpeed <= 50) return 0xA8;
+    if (this->supports_medium_fan() && this->state_.fanSpeed <= 70) return 0xBC;
+    return 0xD0;
+  }
+
   // ── Protocol vtable + auto‑detect state (public, accessed by protocol_auto.cpp free fns) ──
   const ProtocolVTable* protocol_{nullptr};
   uint8_t user_protocol_version_{0};  // 0=auto, 1=V1, 2=V2
@@ -388,6 +401,7 @@ protected:
 
   // ── Runtime state (midea_dehum.cpp) ──────────────────────────────────
   DehumidifierState state_{false, 3, 60, 50, 0, 0.0f};
+  uint8_t fan_speed_count_{0};  // 0=legacy mapping; explicit 2 or 3 overrides it
   float reported_target_humidity_{NAN};
   bool drying_paused_{false};
   bool first_run_{true};  // cleared after first successful parseState()

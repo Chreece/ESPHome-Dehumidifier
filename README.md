@@ -149,6 +149,25 @@ For an adjustable humidity target, select **Setpoint** (manual dehumidification)
 
 In **Continuous**, many units keep reporting a stored target such as 50% while drying below it. The climate entity and optional target number show the value returned by the appliance in this preset. The `Drying` action is an estimate based on the selected preset, power and status flags. A full or removed tank or a defrost cycle can put the action back to `Idle`.
 
+### Fan speed count
+
+The number of fan speeds depends on the appliance, independently of its UART
+protocol. If a three-speed unit such as the Comfee CCDF reports its middle speed
+as High when V2 is active, add this to **that device's** existing block:
+
+```yaml
+midea_dehum:
+  # Keep the device's existing id, uart_id and other options here.
+  fan_speed_count: 3
+```
+
+`fan_speed_count` accepts `2` (Low/High) or `3` (Low/Medium/High). It controls the
+fan modes advertised to Home Assistant, command encoding and status decoding.
+It does not change protocol selection. Omit it on working installations to
+retain their existing behavior. The default remains three-speed mapping for V1
+and two-speed mapping for V2; auto mode retains its existing advertised options.
+Compile and install the firmware after changing this option.
+
 Example YAML with all supported sensors - controls, full example in [dehumidifier.yaml](https://raw.githubusercontent.com/Chreece/ESPHome-Dehumidifier/refs/heads/main/dehumidifier.yaml):
 
 ```yaml
@@ -170,6 +189,7 @@ midea_dehum:
   id: midea_dehum_comp
   uart_id: uart_midea
   # protocol_version: 0  # 0=auto-detect (default), 1=V1, 2=V2 — pin if known to speed up boot
+  # fan_speed_count: 3  # Optional: 2 or 3; set only for this appliance's capabilities
   handshake_enabled: false # Optional if you have problems with unknown states on esp boot
   handshake_fallback_timeout: 15000 # Optional, ms to wait for the handshake's final status frame before polling anyway. 0=wait forever. Default: 15000ms
   status_poll_interval: 1000 # Optional, how often should get a status update in ms (1000ms=1sec). Default: 1000ms
