@@ -476,18 +476,18 @@ requests. Other complete-state changes preserve the reported code directly.
 The Cube's two-speed behavior is an appliance capability, not a restriction of
 the V2 transport. A Comfee CCDF capture includes `0x28`, `0x3C`, and `0x50` in
 V2 polled status frames. The component now preserves the middle value as
-Medium and writes `0xBC` for an allowed Medium request. The CCDF capture proves
-three distinct feedback values; acceptance of that Medium command still needs
-on-device verification.
+Medium and writes `0xBC` for an allowed Medium request. The CCDF capture establishes
+three distinct feedback values. The user subsequently confirmed that the
+automatic fan fix works on their CCDF.
 
 For a fan-only command, the component sends the requested canonical level.
 For changes to humidity, timers, or other fields, complete-state commands retain
 the appliance's reported fan value, including an observed Auto value of `102`.
 V2 sets bit 7 for transmission; V1 uses the normalized value. The fan mode
 published to Home Assistant comes from device readback, rather than optimistic
-confirmation of the request. Auto-only profile handling and the CCDF Medium
-command still need on-device verification; unrecognized profiles retain the
-unconfirmed fallback choices described above.
+confirmation of the request. Auto-only profile handling still needs
+on-device verification; unrecognized profiles retain the unconfirmed fallback
+choices described above.
 
 ### Target Humidity (Byte 17)
 
