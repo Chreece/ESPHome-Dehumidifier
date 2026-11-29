@@ -185,10 +185,10 @@ static void v2_send_set_status(MideaDehumComponent* self) {
   if (mode < 1 || mode > 4) mode = 3;
   cmd[2] = mode & 0x0F;
 
-  // [3] Fan: 0xA8=Low, 0xD0=High. V2 only supports two fan speeds — there is
-  // no MEDIUM value. If HA sends MEDIUM (fanSpeed=60), it maps to High (0xD0)
-  // since 60 > 50. The V2 device's front panel only has Low/High buttons.
-  cmd[3] = (s.fanSpeed > 50) ? 0xD0 : 0xA8;
+  // [3] Fan: preserve the raw seven-bit value and set the V2 high bit.
+  // Canonical manual levels are 0xA8/0xBC/0xD0; capability discovery, not
+  // the transport version, determines which levels may be requested.
+  cmd[3] = self->encode_v2_fan_speed();
 
   // [4-6] Timer — echo last known state from status frames, apply pending
   // changes if the user set a timer value.  V2 timer encoding differs from
@@ -196,7 +196,7 @@ static void v2_send_set_status(MideaDehumComponent* self) {
   // transformation).  Verified against the V2 protocol doc table:
   //   0.5h=0x82, 1h=0x84, 1.5h=0x86, 2h=0x88, 5h=0x94, 10h=0xA8
   // Unlike V1, V2 does NOT use cmd[3] bit 7 for timer — V2 fan values
-  // (0xA8/0xD0) already consume bit 7.  Timer is signalled through bit 7
+  // (0xA8/0xBC/0xD0) already consume bit 7. Timer is signalled through bit 7
   // of cmd[4]/cmd[5].
 #ifdef USE_MIDEA_DEHUM_TIMER
   {

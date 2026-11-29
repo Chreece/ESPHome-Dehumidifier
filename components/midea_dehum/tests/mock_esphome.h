@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstring>
 #include <functional>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -22,6 +23,7 @@
 #define ESP_LOGI(tag, fmt, ...) printf("[INFO  %s] " fmt "\n", tag, ##__VA_ARGS__)
 #define ESP_LOGW(tag, fmt, ...) printf("[WARN  %s] " fmt "\n", tag, ##__VA_ARGS__)
 #define ESP_LOGE(tag, fmt, ...) printf("[ERROR %s] " fmt "\n", tag, ##__VA_ARGS__)
+#define ESP_LOGCONFIG(tag, fmt, ...) printf("[CONFIG %s] " fmt "\n", tag, ##__VA_ARGS__)
 
 // ESPHome compile-time log-level constants (from esphome/core/log.h).
 // Used by #if ESPHOME_LOG_LEVEL >= ESPHOME_LOG_LEVEL_DEBUG guards so that
@@ -109,6 +111,10 @@ inline void run_scheduler() { run_scheduler_once(); }
 
 namespace esphome {
 
+namespace setup_priority {
+static constexpr float BEFORE_CONNECTION = 220.0f;
+}
+
 // —— Core ——
 class Component {
 public:
@@ -119,8 +125,10 @@ public:
     }), q.end());
   }
   virtual void setup() {}
+  virtual void dump_config() {}
   virtual void loop() {}
-  float get_setup_priority() const { return 0; }
+  virtual float get_setup_priority() const { return 0; }
+  virtual bool can_proceed() { return true; }
 };
 
 namespace scheduler {
@@ -135,21 +143,50 @@ inline void safe_reboot() {
 }
 
 // —— Preferences ——
+inline std::map<uint32_t, std::vector<uint8_t>> test_preference_values;
+inline std::map<uint32_t, size_t> test_preference_saves;
+inline std::map<uint32_t, size_t> test_preference_creations;
+
+class ESPPreferenceObject {
+public:
+  ESPPreferenceObject() = default;
+  explicit ESPPreferenceObject(uint32_t key) : key_(key), valid_(true) {}
+  template <typename T> bool save(const T* value) {
+    if (!valid_) return false;
+    const auto* bytes = reinterpret_cast<const uint8_t*>(value);
+    test_preference_values[key_] = std::vector<uint8_t>(bytes, bytes + sizeof(T));
+    ++test_preference_saves[key_];
+    return true;
+  }
+  template <typename T> bool load(T* value) const {
+    if (!valid_) return false;
+    const auto it = test_preference_values.find(key_);
+    if (it == test_preference_values.end() || it->second.size() != sizeof(T)) return false;
+    std::memcpy(value, it->second.data(), sizeof(T));
+    return true;
+  }
+private:
+  uint32_t key_{0};
+  bool valid_{false};
+};
+
 class ESPPreferences {
 public:
-  template <typename T>
-  class Preference {
-  public:
-    bool save(const T*) { return true; }
-    bool load(T*) { return false; }
-  };
-  template <typename T>
-  Preference<T> make_preference(uint32_t) {
-    return Preference<T>();
+  template <typename T> ESPPreferenceObject make_preference(uint32_t key, bool = true) {
+    ++test_preference_creations[key];
+    return ESPPreferenceObject(key);
   }
-  void reset() {}
+  bool sync() { return true; }
+  size_t save_count(uint32_t key) const { return test_preference_saves[key]; }
+  size_t make_count(uint32_t key) const { return test_preference_creations[key]; }
+  void reset() {
+    test_preference_values.clear();
+    test_preference_saves.clear();
+    test_preference_creations.clear();
+  }
 };
 inline ESPPreferences* global_preferences = new ESPPreferences();
+inline void reset_test_preferences() { global_preferences->reset(); }
 
 // —— Application ——
 struct Application {
@@ -204,6 +241,7 @@ enum ClimateFanMode : uint8_t {
   CLIMATE_FAN_LOW    = 0,
   CLIMATE_FAN_MEDIUM = 1,
   CLIMATE_FAN_HIGH   = 2,
+  CLIMATE_FAN_AUTO   = 3,
 };
 
 enum ClimateSwingMode : uint8_t {
@@ -273,7 +311,7 @@ class Climate {
 public:
   ClimateMode mode{CLIMATE_MODE_OFF};
   ClimateAction action{CLIMATE_ACTION_OFF};
-  ClimateFanMode fan_mode{CLIMATE_FAN_LOW};
+  std::optional<ClimateFanMode> fan_mode;
   ClimateSwingMode swing_mode{CLIMATE_SWING_OFF};
   float current_temperature{0};
   float current_humidity{0};

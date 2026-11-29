@@ -23,6 +23,7 @@ static bool is_valid_humidity_setpoint(uint8_t value) {
 // ── parseState() moved to midea_dehum_state.cpp (takes const uint8_t* buf)
 
 void MideaDehumComponent::setup() {
+  this->setup_fan_discovery_();
 #if ESPHOME_VERSION_CODE >= VERSION_CODE(2026, 4, 0)
   std::vector<const char*> custom_presets;
   if (!this->display_mode_setpoint_.empty() && this->display_mode_setpoint_ != "UNUSED")
@@ -87,15 +88,7 @@ void MideaDehumComponent::loop() {
   }
 #endif
 
-#ifdef USE_MIDEA_DEHUM_CAPABILITIES
-  if (!this->capabilities_requested_) {
-    this->capabilities_requested_ = true;
-    App.scheduler.set_timeout(this, "get_capabilities", 2000,
-                              [this]() { this->getDeviceCapabilities(); });
-    App.scheduler.set_timeout(this, "get_capabilities_more", 2200,
-                              [this]() { this->getDeviceCapabilitiesMore(); });
-  }
-#endif
+  this->update_fan_discovery_();
 
   static uint32_t last_status_poll = 0;
   uint32_t now                     = millis();
@@ -154,6 +147,8 @@ void MideaDehumComponent::processPacket(uint8_t* data, size_t len) {
       this->mcu_protocol_version_ = data[7];
       this->device_info_known_    = true;
     }
+    // Only raw MCU replies can establish fan support; never requested state.
+    this->observe_fan_status_(data, len);
     this->parseState(data);
 #ifdef USE_MIDEA_DEHUM_HANDSHAKE
     if (!this->handshake_done_) {
@@ -169,13 +164,11 @@ void MideaDehumComponent::processPacket(uint8_t* data, size_t len) {
     // handled by protocol
   }
 #endif
-#ifdef USE_MIDEA_DEHUM_CAPABILITIES
-  // Capabilities response
+  // Capabilities response (also used without the optional text sensor)
   else if (len > 10 && data[10] == 0xB5) {
     this->processCapabilitiesPacket(data, len);
     this->clearRxBuf();
   }
-#endif
 
   // Network Status request — always respond, even without handshake.
   // V1 and V2 use different byte positions for the 0x63 net-status request:
@@ -201,7 +194,28 @@ void MideaDehumComponent::processPacket(uint8_t* data, size_t len) {
 
 // Apply startup intent once, without restoring any unrequested defaults.
 void MideaDehumComponent::apply_initial_commands_() {
-  const uint16_t fields = this->initial_fields_;
+  uint16_t fields = this->initial_fields_;
+  // A capability reply may have arrived after a fan request was queued but
+  // before the first status. Revalidate that request without substituting a
+  // different speed, and retain any independently queued feature changes.
+  if (fields & INITIAL_FAN) {
+    const uint8_t fan = this->initial_requested_state_.fanSpeed;
+    const bool supported =
+        (fan == 40 && this->fan_mode_supported_(climate::CLIMATE_FAN_LOW)) ||
+        (fan == 60 && this->fan_mode_supported_(climate::CLIMATE_FAN_MEDIUM)) ||
+        (fan == 80 && this->fan_mode_supported_(climate::CLIMATE_FAN_HIGH)) ||
+        ((fan == 101 || fan == 102) && this->fan_mode_supported_(climate::CLIMATE_FAN_AUTO));
+    if (!supported) {
+      ESP_LOGW(TAG, "Discarding queued fan speed %u: unsupported by discovered profile %u",
+               fan, this->get_fan_profile());
+      fields &= ~INITIAL_FAN;
+      bool other_write = fields != 0;
+#ifdef USE_MIDEA_DEHUM_TIMER
+      other_write |= this->timer_write_pending_;
+#endif
+      if (!other_write) this->pending_set_status_ = false;
+    }
+  }
   auto value = [this](InitialField field) { return (this->initial_bool_values_ & field) != 0; };
   if (fields & INITIAL_POWER) this->state_.powerOn = value(INITIAL_POWER);
   if (fields & INITIAL_MODE) this->state_.mode = this->initial_requested_state_.mode;
@@ -304,21 +318,23 @@ void MideaDehumComponent::control(const climate::ClimateCall& call) {
       reqMode = 3;  // default fallback
   }
 
+  bool has_valid_fan_request = false;
   if (call.get_fan_mode().has_value()) {
-    switch (*call.get_fan_mode()) {
-      case climate::CLIMATE_FAN_LOW:
-        reqFan = 40;
-        break;
-      case climate::CLIMATE_FAN_MEDIUM:
-        // V2 has no MEDIUM — map to HIGH (80). V1 uses 60.
-        reqFan = this->is_v2_active() ? 80 : 60;
-        break;
-      case climate::CLIMATE_FAN_HIGH:
-        reqFan = 80;
-        break;
-      default:
-        reqFan = this->is_v2_active() ? 80 : 60;
-        break;
+    const auto requested_fan = *call.get_fan_mode();
+    if (!this->fan_mode_supported_(requested_fan)) {
+      ESP_LOGW(TAG, "Fan mode %u is not supported by fan profile %u; keeping current speed",
+               static_cast<unsigned>(requested_fan), this->get_fan_profile());
+    } else {
+      has_valid_fan_request = true;
+      switch (requested_fan) {
+        case climate::CLIMATE_FAN_LOW: reqFan = 40; break;
+        case climate::CLIMATE_FAN_MEDIUM: reqFan = 60; break;
+        case climate::CLIMATE_FAN_HIGH: reqFan = 80; break;
+        case climate::CLIMATE_FAN_AUTO:
+          reqFan = this->auto_fan_speed_ != 0 ? this->auto_fan_speed_ : 101;
+          break;
+        default: has_valid_fan_request = false; break;
+      }
     }
   }
 
@@ -339,7 +355,7 @@ void MideaDehumComponent::control(const climate::ClimateCall& call) {
       this->initial_fields_ |= INITIAL_MODE;
       this->initial_requested_state_.mode = reqMode;
     }
-    if (call.get_fan_mode().has_value()) {
+    if (has_valid_fan_request) {
       this->initial_fields_ |= INITIAL_FAN;
       this->initial_requested_state_.fanSpeed = reqFan;
     }
@@ -451,8 +467,8 @@ void MideaDehumComponent::sendSetStatus() {
   // A set-status frame carries the *entire* device state (power, mode, fan,
   // setpoint, timer, feature flags). Until the first status frame has been
   // parsed, state_ still holds the compile-time defaults (power OFF / Smart /
-  // fan 60 → High / 50 %) — sending those would silently reprogram the unit,
-  // e.g. a beep-toggle would turn it off and set Smart + High + 50 %.
+  // fan 60 / 50 %) — sending those would silently reprogram the unit,
+  // e.g. a beep-toggle would turn it off and overwrite its mode, fan and target.
   // Defer the command instead and flush it once the state is known
   // (see processPacket()).
   if (this->first_run_) {
@@ -507,7 +523,7 @@ void MideaDehumComponent::sendResetWaterLevel() {
     // V2 layout (matches v2_send_set_status byte positions)
     cmd[1] = s.powerOn ? 0x03 : 0x02;
     cmd[2] = (s.mode >= 1 && s.mode <= 4) ? (s.mode & 0x0F) : 3;
-    cmd[3] = (s.fanSpeed > 50) ? 0xD0 : 0xA8;
+    cmd[3] = this->encode_v2_fan_speed();
     cmd[7] = s.humiditySetpoint;
     cmd[9] = 0x10;  // pump off (safe default)
     cmd[15] = this->tank_level_;
@@ -543,17 +559,21 @@ void MideaDehumComponent::sendClimateState() {
     this->action = climate::CLIMATE_ACTION_IDLE;
   }
 
-  // Fan level mapping.
-  // V2 only has two speeds: ≤50 → LOW, >50 → HIGH.
-  // V1 has three: ≤50 → LOW, ≤70 → MEDIUM, >70 → HIGH.
-  if (this->state_.fanSpeed <= 50) {
+  // Publish the last appliance readback, not the optimistic requested value.
+  // A requested Medium that is clamped/ignored must never look confirmed in HA.
+  const uint8_t fan = this->reported_fan_speed_;
+  if (fan == 0xFF) {
+    this->fan_mode.reset();
+  } else if (fan == 101 || fan == 102) {
+    this->fan_mode = climate::CLIMATE_FAN_AUTO;
+  } else if (fan <= 50) {
     this->fan_mode = climate::CLIMATE_FAN_LOW;
-  } else if (this->is_v2_active()) {
-    this->fan_mode = climate::CLIMATE_FAN_HIGH;
-  } else if (this->state_.fanSpeed <= 70) {
+  } else if (fan <= 70) {
     this->fan_mode = climate::CLIMATE_FAN_MEDIUM;
-  } else {
+  } else if (fan <= 100) {
     this->fan_mode = climate::CLIMATE_FAN_HIGH;
+  } else {
+    this->fan_mode.reset();
   }
 
   // Determine mode preset
@@ -635,13 +655,17 @@ climate::ClimateTraits MideaDehumComponent::traits() {
   t.add_supported_mode(climate::CLIMATE_MODE_OFF);
   t.add_supported_mode(climate::CLIMATE_MODE_DRY);
 
-  // Fan modes: V2 only supports Low/High. V1 supports Low/Medium/High.
-  // For auto-detect (version 0), advertise all three so HA offers the choice
-  // before the protocol locks in; V2's encoder maps MEDIUM→High anyway.
-  t.add_supported_fan_mode(climate::CLIMATE_FAN_LOW);
-  t.add_supported_fan_mode(climate::CLIMATE_FAN_HIGH);
-  if (this->user_protocol_version_ != 2) {
-    t.add_supported_fan_mode(climate::CLIMATE_FAN_MEDIUM);
+  const uint8_t fan_profile = this->get_fan_profile();
+  if (fan_profile == 2) {
+    t.add_supported_fan_mode(climate::CLIMATE_FAN_AUTO);
+  } else {
+    t.add_supported_fan_mode(climate::CLIMATE_FAN_LOW);
+    t.add_supported_fan_mode(climate::CLIMATE_FAN_HIGH);
+    if (this->supports_medium_fan())
+      t.add_supported_fan_mode(climate::CLIMATE_FAN_MEDIUM);
+    if (this->fan_speed_count_ == 0 && !this->fan_profile_from_capabilities_ &&
+        this->auto_fan_speed_ != 0)
+      t.add_supported_fan_mode(climate::CLIMATE_FAN_AUTO);
   }
 
 #if defined(USE_MIDEA_DEHUM_SWING) || defined(USE_MIDEA_DEHUM_HORIZONTAL_SWING)

@@ -1,3 +1,5 @@
+import zlib
+
 import esphome.codegen as cg
 import esphome.config_validation as cv
 from esphome.components import uart
@@ -12,6 +14,7 @@ CONF_STATUS_POLL_INTERVAL = "status_poll_interval"
 CONF_HANDSHAKE = "handshake_enabled"
 CONF_HANDSHAKE_FALLBACK = "handshake_fallback_timeout"
 CONF_PROTOCOL_VERSION = "protocol_version"
+CONF_FAN_SPEED_COUNT = "fan_speed_count"
 
 CONFIG_SCHEMA = (
     cv.Schema({
@@ -27,6 +30,10 @@ CONFIG_SCHEMA = (
         #  1 = Chreece original
         #  2 = MAD50PS1QWT-A verified protocol
         cv.Optional(CONF_PROTOCOL_VERSION, default=0): cv.int_range(0, 2),
+
+        # Fan capabilities belong to the appliance, not its UART protocol.
+        # 0/omitted = discover from the MCU; 2/3 = explicit override.
+        cv.Optional(CONF_FAN_SPEED_COUNT, default=0): cv.one_of(0, 2, 3, int=True),
 
         cv.Optional("display_mode_setpoint", default="Setpoint"): cv.string,
         cv.Optional("display_mode_continuous", default="Continuous"): cv.string,
@@ -56,6 +63,13 @@ async def to_code(config):
     # Protocol version: 0=auto-detect, 1=Chreece original, 2=MAD50PS1QWT-A
     version = config[CONF_PROTOCOL_VERSION]
     cg.add(var.set_protocol_version(version))
+    cg.add(var.set_fan_speed_count(config[CONF_FAN_SPEED_COUNT]))
+    # Stable, component-owned key: independent of entity names and changing
+    # ESPHome entity preference APIs. Python hash() is deliberately not used.
+    preference_key = zlib.crc32(
+        f"midea_dehum:fan_profile:v1:{config[CONF_ID]}".encode()
+    )
+    cg.add(var.set_fan_preference_key(preference_key))
 
     # Compile-time guards: only include the protocol files needed
     if version == 0:

@@ -154,6 +154,7 @@ void MideaDehumComponent::set_beep_state(bool on) {
     return;
   }
 
+  this->remember_initial_bool_(INITIAL_BEEP, on);
   this->beep_state_ = on;
 
   auto pref = global_preferences->make_preference<bool>(0xBEE1234);
@@ -258,24 +259,40 @@ static const CapabilityMap CAPABILITY_TABLE[] = {
     {0x42, 0x00, "Prevent direct fan / one-key no wind"},
     {0x43, 0x00, "Breeze control"}};
 
+#endif  // USE_MIDEA_DEHUM_CAPABILITIES (description table)
+
 void MideaDehumComponent::processCapabilitiesPacket(uint8_t* data, size_t length) {
-  if (length < 14) return;
-  std::vector<std::string> caps;
-
-  // Frame: [0..9] header, [10]=0xB5 caps discriminator, [11]=capability count,
-  // [12..] capability groups. Each group is: id, type, len, <len value bytes>.
+  // Validate the complete response before applying *any* capability. In
+  // particular a truncated TLV must not borrow its value from CRC/checksum.
+  if (length < 14 || !this->valid_data_frame_(data, length) ||
+      data[9] != 0x03 || data[10] != 0xB5) return;
+  const size_t payload_end = length - 2;
   const uint8_t cap_count = data[11];
-  const size_t  offset    = 12;
-  size_t        seen      = 0;
+  size_t offset = 12;
+  uint8_t fan_profile = 0;
+  for (uint8_t seen = 0; seen < cap_count; ++seen) {
+    if (offset + 3 > payload_end) return;
+    const uint8_t value_length = data[offset + 2];
+    if (value_length == 0 || offset + 3 + value_length > payload_end) return;
+    if (data[offset] == 0x10 && data[offset + 1] == 0x02 && value_length == 1) {
+      const uint8_t value = data[offset + 3];
+      if (value == 2 || value == 3 || value == 7) {
+        if (fan_profile != 0 && fan_profile != value) return;
+        fan_profile = value;
+      }
+    }
+    offset += 3 + value_length;
+  }
 
-  for (size_t i = offset; i + 3 < length && data[i] != 0x00 && seen < cap_count;) {
-    uint8_t cap_id   = data[i];
-    uint8_t cap_type = data[i + 1];
-    uint8_t cap_len  = data[i + 2];
+  if (fan_profile != 0) this->apply_fan_profile_(fan_profile, true);
 
-    if (cap_len == 0 || i + 3 + cap_len > length) break;
-
-    // Build human-readable description
+#ifdef USE_MIDEA_DEHUM_CAPABILITIES
+  std::vector<std::string> caps;
+  offset = 12;
+  for (uint8_t seen = 0; seen < cap_count; ++seen) {
+    const uint8_t cap_id = data[offset];
+    const uint8_t cap_type = data[offset + 1];
+    const uint8_t cap_len = data[offset + 2];
     const char* name = nullptr;
     for (const auto& entry : CAPABILITY_TABLE) {
       if (entry.id == cap_id && entry.type == cap_type) {
@@ -283,28 +300,21 @@ void MideaDehumComponent::processCapabilitiesPacket(uint8_t* data, size_t length
         break;
       }
     }
-
-    std::string desc;
-    if (name) {
-      desc = name;
+    if (name != nullptr) {
+      caps.emplace_back(name);
     } else {
-      char buf[64];
-      snprintf(buf, sizeof(buf), "Unknown 0x%02X", cap_id);
-      desc = buf;
+      char description[24];
+      snprintf(description, sizeof(description), "Unknown 0x%02X", cap_id);
+      caps.emplace_back(description);
     }
-
-    // Feature name only — the capabilities sensor reads best as a plain CSV
-    // list of supported features (values/ranges aren't user-meaningful here).
-    caps.push_back(desc);
-    i += 3 + cap_len;
-    seen++;
+    offset += 3 + cap_len;
   }
-
-  if (caps.empty()) caps.push_back("No capabilities detected");
-
+  if (caps.empty()) caps.emplace_back("No capabilities detected");
   this->update_capabilities_text(caps);
+#endif
 }
 
+#ifdef USE_MIDEA_DEHUM_CAPABILITIES
 void MideaDehumComponent::update_capabilities_text(const std::vector<std::string>& options) {
   if (!this->capabilities_text_) return;
 
@@ -341,10 +351,13 @@ void MideaDehumComponent::update_capabilities_text(const std::vector<std::string
   this->capabilities_text_->publish_state(joined);
 }
 
-void MideaDehumComponent::getDeviceCapabilities() {
-  uint8_t payload[] = {0xB5, 0x01, 0x00, 0x00};
+#endif  // USE_MIDEA_DEHUM_CAPABILITIES (text publishing)
 
-  this->sendMessage(0x03, 0x03, 0x00, sizeof(payload), payload);
+void MideaDehumComponent::getDeviceCapabilities(bool legacy_shape) {
+  // The stock A1 dongle uses B5 01 <sequence>: three payload bytes. Keep
+  // the former four-byte form as a bounded fallback for other firmware.
+  uint8_t payload[] = {0xB5, 0x01, 0x00, 0x00};
+  this->sendMessage(0x03, 0x03, 0x00, legacy_shape ? 4 : 3, payload);
 }
 
 void MideaDehumComponent::getDeviceCapabilitiesMore() {
@@ -352,7 +365,6 @@ void MideaDehumComponent::getDeviceCapabilitiesMore() {
 
   this->sendMessage(0x03, 0x03, 0x00, sizeof(payload), payload);
 }
-#endif
 
 // ── Device timer ─────────────────────────────────────────────────────────
 #ifdef USE_MIDEA_DEHUM_TIMER
