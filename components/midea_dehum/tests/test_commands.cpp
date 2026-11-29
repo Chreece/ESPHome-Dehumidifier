@@ -75,15 +75,21 @@ static void test_fan() {
   tx_clear(dev);
   dev.cmd_fan(esphome::climate::CLIMATE_FAN_LOW);
   ASSERT_EQ(cmd_payload(tx_last(dev, "fan LOW"))[3], 40, "fan LOW: byte[3]=40");
+  ASSERT_EQ(dev.pub_fan(), (int)esphome::climate::CLIMATE_FAN_MEDIUM, "published fan retains last Medium readback until MCU answers");
+  report_fan_readback(dev, V1_STATUS_ON, 40);
   ASSERT_EQ(dev.pub_fan(), (int)esphome::climate::CLIMATE_FAN_LOW, "published: fan LOW");
 
   tx_clear(dev);
   dev.cmd_fan(esphome::climate::CLIMATE_FAN_MEDIUM);
   ASSERT_EQ(cmd_payload(tx_last(dev, "fan MEDIUM"))[3], 60, "fan MEDIUM: byte[3]=60");
+  ASSERT_EQ(dev.pub_fan(), (int)esphome::climate::CLIMATE_FAN_LOW, "Medium command does not fabricate fan feedback");
+  report_fan_readback(dev, V1_STATUS_ON, 60);
 
   tx_clear(dev);
   dev.cmd_fan(esphome::climate::CLIMATE_FAN_HIGH);
   ASSERT_EQ(cmd_payload(tx_last(dev, "fan HIGH"))[3], 80, "fan HIGH: byte[3]=80");
+  ASSERT_EQ(dev.pub_fan(), (int)esphome::climate::CLIMATE_FAN_MEDIUM, "High command retains last actual fan feedback");
+  report_fan_readback(dev, V1_STATUS_ON, 80);
   ASSERT_EQ(dev.pub_fan(), (int)esphome::climate::CLIMATE_FAN_HIGH, "published: fan HIGH");
 }
 
@@ -320,6 +326,8 @@ static void test_v2_cmd_fan() {
   tx_clear(dev);
   dev.cmd_fan(esphome::climate::CLIMATE_FAN_HIGH);
   ASSERT_EQ(cmd_payload(tx_last(dev, "V2 fan HIGH"))[3], 0xD0, "V2 fan HIGH: byte[3]=0xD0");
+  ASSERT_EQ(dev.pub_fan(), (int)esphome::climate::CLIMATE_FAN_LOW, "V2 High request waits for actual feedback");
+  report_fan_readback(dev, V2_STATUS_ON, 80);
   ASSERT_EQ(dev.pub_fan(), (int)esphome::climate::CLIMATE_FAN_HIGH, "published: fan HIGH");
 }
 

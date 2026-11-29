@@ -312,8 +312,70 @@ AA 21 A1 00 00 00 00 00 08 03 B5 05 10 02 01 03 17
 | 2 | `A1` | Device type |
 | 9 | `03` | Protocol subtype |
 | 10 | `B5` | Capabilities response type |
-| 11-32 | `...` | Capability descriptors (5 groups of 4 bytes) |
+| 11 | `05` | Number of capability groups |
+| 12-31 | `...` | Capability descriptors (5 groups of 4 bytes) |
+| 32 | `C4` | CRC8 |
 | 33 | `0A` | Checksum |
+
+#### Fan capability profiles
+
+Capability groups have the layout `id, type, length, value...`. The fan group
+is `10 02 01 PP`, where `PP` identifies a profile:
+
+| Profile byte | Supported fan modes |
+|---|---|
+| `0x02` | Auto only |
+| `0x03` | Low, High |
+| `0x07` | Low, Medium, High |
+
+These are profile identifiers, not speed counts: **profile `0x03` means two
+speeds**. The stock Cube response above contains `10 02 01 03`, matching its
+Low/High controls. This capability interpretation is independent of V1/V2.
+
+The profiles and canonical values follow the
+[Midea LAN fan implementation](https://github.com/nbogojevic/homeassistant-midea-air-appliances-lan/blob/a42333ba5809037e9312f9c1766cb2ac4430edd7/custom_components/midea_dehumidifier_lan/fan.py).
+The underlying [A1 capability decoder](https://github.com/nbogojevic/midea-beautiful-air/blob/4a8674496e2e110d4b27d6eb013727b3646f7512/midea_beautiful/appliance.py)
+identifies group `10 02` as `fan_speed`, and the
+[Cube 20/50 capability fixtures](https://github.com/nbogojevic/midea-beautiful-air/blob/4a8674496e2e110d4b27d6eb013727b3646f7512/tests/test_command.py)
+contain profile `0x03`. These references establish the protocol convention;
+they do not verify every fan command on every appliance.
+
+The component queries capabilities by default with bounded, read-only requests;
+the diagnostic capabilities text sensor is optional. Profiles are cached through
+ESPHome preferences and restored before the native API advertises entities.
+The cache records whether a profile came from B5 capabilities or passive
+observations. It is keyed to the configured component ID, not a verified
+appliance identity. Preference writes follow ESPHome's normal flash-write
+scheduling. Only a recognized B5 response received during the current boot
+establishes an exhaustive profile: it takes precedence over cached or observed
+support. Conflicting B5 responses later in that boot retain the first recognized
+profile. Without a fresh B5 response, new positive observations may expand the
+cached options, including a previously cached two-speed profile.
+
+Startup discovery waits at most eight seconds, then releases the API even if
+the appliance has not returned usable capabilities. If the profile changes
+after that window, the next API reconnect refreshes Home Assistant's supported
+fan options. The component logs when a refresh is needed and does not disconnect
+API clients. Reload the affected ESPHome integration to refresh stale options.
+
+When the profile is unknown (`0`), fan capability remains unresolved. The
+component offers Low/Medium/High as fallback choices, sends their actual
+canonical values, and does not assume that V2 is limited to two speeds. Without
+a fresh B5 response, three consistent, valid polled status reports with normalized
+fan value `0x3C` establish three-speed support or expand a cached two-speed
+profile. For this inference, the appliance must be on in Setpoint or Continuous
+mode, without Sleep, defrost, or an error flag. Three consistent, valid polled
+reports of `101` or `102` can also add Auto, including reports in Smart mode.
+Learning Auto alone leaves the full profile unresolved; learning Medium does
+not exclude Auto. Passively observed Medium and Auto support are retained
+together, in either observation order and across reboots. This is positive
+evidence for available modes, not an exhaustive capability list or a sweep of
+fan commands.
+
+`fan_speed_count: 0` (or omission) selects this automatic behavior. Explicit
+`2` or `3` overrides select Low/High or Low/Medium/High respectively and take
+precedence over capability responses and passive learning. They do not change
+the UART protocol.
 
 ### Status Response (MCU → ESP)
 
@@ -337,7 +399,7 @@ byte layout below:
 |------|-------|-------------|
 | 11 | Power | bit 0: 0=OFF, 1=ON |
 | 12 | Mode | 0x01=Set, 0x02=Continuous, 0x04=Max |
-| 13 | Fan | bits 0-6: 0x28(40)=Low, 0x50(80)=High |
+| 13 | Fan | bits 0-6: 0x28(40)=Low, 0x3C(60)=Medium, 0x50(80)=High; Auto uses 0x65(101) or a reported 0x66(102), where supported |
 | 17 | Target Humidity | Setpoint % (direct value) |
 | 19 | Feature Flags | See table below |
 | 20 | Tank/Defrost | bits 0-6: tank %, bit 7: defrost |
@@ -392,23 +454,40 @@ light brightness features were confirmed absent (bits 5-7 always 0 across all ca
 
 ### Fan Speed (Byte 13)
 
-| Value | Speed |
-|-------|-------|
-| 0xA8 | Low |
-| 0xD0 | High |
+| Canonical V2 command value | Speed |
+|---|---|
+| `0xA8` | Low (`40` with bit 7 set) |
+| `0xBC` | Medium (`60` with bit 7 set), where supported |
+| `0xD0` | High (`80` with bit 7 set) |
+| `0xE5` | Auto (`101` with bit 7 set), where Auto is supported |
+| `0xE6` | Auto (`102` with bit 7 set), reused when the appliance reports `102` |
+
+Auto defaults to `101`, following the Midea LAN fan implementation linked
+above. The alternate `102` convention appears in
+[midea-local's A1 speed mapping](https://github.com/midea-lan/midea-local/blob/abdec809243923a4463d34f77b4d38bb5083d5f8/midealocal/devices/a1/__init__.py).
+Three consistent, valid polled Auto reports select the code to reuse for Auto
+requests. Other complete-state changes preserve the reported code directly.
 
 > **Confirmed by probing on MAD50PS1QWT-A:** this model supports two fan speeds.
 > A raw byte probe was performed sending values 0x00–0xFF to byte[13]; the device maps every
 > value to one of two states using a threshold at ~60 (masked): ≤59 → Low
 > (0x28 reported), ≥60 → High (0x50 reported). No third speed exists on that model.
 
-This is an appliance capability, not a restriction of the V2 transport. A
-Comfee CCDF capture reports `0x28`, `0x3C`, and `0x50` after physical fan-button
-changes while using V2 status frames. With `fan_speed_count: 3`, the component
-reports the middle value as Medium and writes `0xBC` for a Medium request,
-preserving the V2 high-bit convention. The CCDF capture establishes the three
-feedback values; the Medium command still requires on-device verification.
-Omitting the option preserves the existing two-speed V2 mapping.
+The Cube's two-speed behavior is an appliance capability, not a restriction of
+the V2 transport. A Comfee CCDF capture includes `0x28`, `0x3C`, and `0x50` in
+V2 polled status frames. The component now preserves the middle value as
+Medium and writes `0xBC` for an allowed Medium request. The CCDF capture proves
+three distinct feedback values; acceptance of that Medium command still needs
+on-device verification.
+
+For a fan-only command, the component sends the requested canonical level.
+For changes to humidity, timers, or other fields, complete-state commands retain
+the appliance's reported fan value, including an observed Auto value of `102`.
+V2 sets bit 7 for transmission; V1 uses the normalized value. The fan mode
+published to Home Assistant comes from device readback, rather than optimistic
+confirmation of the request. Auto-only profile handling and the CCDF Medium
+command still need on-device verification; unrecognized profiles retain the
+unconfirmed fallback choices described above.
 
 ### Target Humidity (Byte 17)
 

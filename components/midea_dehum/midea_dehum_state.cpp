@@ -51,7 +51,8 @@ void MideaDehumComponent::parseState(const uint8_t* buf) {
     this->state_.mode = new_mode;
     updated           = true;
   }
-  if (new_fan != this->state_.fanSpeed) {
+  if (new_fan != this->state_.fanSpeed || new_fan != this->reported_fan_speed_) {
+    this->reported_fan_speed_ = new_fan;
     this->state_.fanSpeed = new_fan;
     updated               = true;
   }

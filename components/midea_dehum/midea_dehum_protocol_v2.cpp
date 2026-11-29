@@ -185,8 +185,9 @@ static void v2_send_set_status(MideaDehumComponent* self) {
   if (mode < 1 || mode > 4) mode = 3;
   cmd[2] = mode & 0x0F;
 
-  // [3] Fan: 0xA8=Low, 0xBC=Medium (when configured), 0xD0=High.
-  // Protocol V2 does not itself determine how many speeds the appliance has.
+  // [3] Fan: preserve the raw seven-bit value and set the V2 high bit.
+  // Canonical manual levels are 0xA8/0xBC/0xD0; capability discovery, not
+  // the transport version, determines which levels may be requested.
   cmd[3] = self->encode_v2_fan_speed();
 
   // [4-6] Timer — echo last known state from status frames, apply pending

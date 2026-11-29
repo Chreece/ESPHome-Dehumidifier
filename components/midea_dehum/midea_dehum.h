@@ -7,6 +7,7 @@
 #include "esphome/components/climate/climate.h"
 #include "esphome/components/uart/uart.h"
 #include "esphome/core/component.h"
+#include "esphome/core/preferences.h"
 #ifdef USE_MIDEA_DEHUM_BINARY_SENSOR
 #include "esphome/components/binary_sensor/binary_sensor.h"
 #endif
@@ -238,10 +239,11 @@ public:
     this->capabilities_text_ = sens;
   }
   void update_capabilities_text(const std::vector<std::string>& options);
-  void processCapabilitiesPacket(uint8_t* data, size_t length);
-  void getDeviceCapabilities();
-  void getDeviceCapabilitiesMore();
 #endif
+  // Fan discovery is core functionality; the CSV text sensor is optional.
+  void processCapabilitiesPacket(uint8_t* data, size_t length);
+  void getDeviceCapabilities(bool legacy_shape = false);
+  void getDeviceCapabilitiesMore();
 #ifdef USE_MIDEA_DEHUM_PROTOCOL
   void set_protocol_text_sensor(MideaProtocolTextSensor* sens) { this->protocol_text_ = sens; }
   void publish_protocol_text();
@@ -313,7 +315,10 @@ public:
 
   // ── 1. ESPHome lifecycle ────────────────────────────────────────────────
   void setup() override;
+  void dump_config() override;
   void loop() override;
+  float get_setup_priority() const override { return setup_priority::BEFORE_CONNECTION; }
+  bool can_proceed() override;
 
   // ── 2. RX dispatch (called from midea_dehum_uart.cpp) ───────────────────
   void performHandshakeStep();
@@ -376,17 +381,20 @@ public:
            (this->protocol_ != nullptr && this->protocol_->version == 2);
   }
 
-  // A V2 appliance may have either two or three speeds. Keep the historical
-  // mapping unless its capabilities are explicitly configured in YAML.
+  // Appliance fan capabilities are independent of the transport protocol.
+  // Profiles are enumerated A1 capability values, NOT counts or bitmasks:
+  // 0=unresolved, 2=Auto, 3=Low/High, 7=Low/Medium/High.
   void set_fan_speed_count(uint8_t count) { this->fan_speed_count_ = count; }
+  void set_fan_preference_key(uint32_t key) { this->fan_preference_key_ = key; }
+  uint8_t get_fan_profile() const;
+  uint8_t get_detected_fan_profile() const { return this->detected_fan_profile_; }
   bool supports_medium_fan() const {
-    return this->fan_speed_count_ == 3 ||
-           (this->fan_speed_count_ == 0 && !this->is_v2_active());
+    return this->get_fan_profile() == 0 || this->get_fan_profile() == 7;
   }
   uint8_t encode_v2_fan_speed() const {
-    if (this->state_.fanSpeed <= 50) return 0xA8;
-    if (this->supports_medium_fan() && this->state_.fanSpeed <= 70) return 0xBC;
-    return 0xD0;
+    // Preserve the received value on every full-state write, including values
+    // such as Medium and Auto that a particular profile may not advertise.
+    return 0x80 | (this->state_.fanSpeed & 0x7F);
   }
 
   // ── Protocol vtable + auto‑detect state (public, accessed by protocol_auto.cpp free fns) ──
@@ -401,7 +409,42 @@ protected:
 
   // ── Runtime state (midea_dehum.cpp) ──────────────────────────────────
   DehumidifierState state_{false, 3, 60, 50, 0, 0.0f};
-  uint8_t fan_speed_count_{0};  // 0=legacy mapping; explicit 2 or 3 overrides it
+  uint8_t fan_speed_count_{0};  // 0=automatic; 2/3 explicitly override discovery
+  uint8_t reported_fan_speed_{0xFF};  // MCU readback, separate from requested state
+
+  // Fan discovery (midea_dehum_fan.cpp). Saved once per changed, confirmed
+  // result; the preference object is allocated only once per setup.
+  struct FanPreferenceData {
+    uint8_t version{0};
+    uint8_t profile{0};
+    uint8_t auto_speed{0};
+    uint8_t from_capabilities{0};
+  };
+  ESPPreferenceObject fan_preference_;
+  FanPreferenceData saved_fan_preference_{};
+  uint32_t fan_preference_key_{0};
+  bool fan_preference_ready_{false};
+  uint8_t detected_fan_profile_{0};
+  bool fan_profile_from_capabilities_{false};
+  uint8_t capability_fan_profile_{0};  // first recognized B5 result this boot
+  uint8_t auto_fan_speed_{0};  // 0=unobserved; profile 2 defaults to raw 101
+  uint8_t observed_fan_candidate_{0};
+  uint8_t observed_fan_confirmations_{0};
+  uint8_t fan_query_attempts_{0};
+  uint32_t fan_setup_started_ms_{0};
+  uint32_t fan_last_query_ms_{0};
+  bool fan_discovery_finished_{false};
+  bool fan_startup_ready_{false};
+  bool fan_profile_conflict_logged_{false};
+  void setup_fan_discovery_();
+  void update_fan_discovery_();
+  void observe_fan_status_(const uint8_t* data, size_t length);
+  void apply_fan_profile_(uint8_t profile, bool from_capabilities);
+  void save_fan_profile_();
+  bool fan_mode_supported_(climate::ClimateFanMode mode) const;
+  uint8_t fan_mode_mask_() const;
+  void log_fan_metadata_change_(uint8_t old_mask) const;
+  static bool valid_data_frame_(const uint8_t* data, size_t length);
   float reported_target_humidity_{NAN};
   bool drying_paused_{false};
   bool first_run_{true};  // cleared after first successful parseState()
@@ -412,6 +455,7 @@ protected:
     INITIAL_POWER = 1 << 0, INITIAL_MODE = 1 << 1, INITIAL_FAN = 1 << 2,
     INITIAL_HUMIDITY = 1 << 3, INITIAL_ION = 1 << 4, INITIAL_PUMP = 1 << 5,
     INITIAL_SLEEP = 1 << 6, INITIAL_SWING = 1 << 7, INITIAL_HORIZONTAL = 1 << 8,
+    INITIAL_BEEP = 1 << 9,
   };
   uint16_t initial_fields_{0};
   uint16_t initial_bool_values_{0};
@@ -533,7 +577,6 @@ protected:
 #endif
 #ifdef USE_MIDEA_DEHUM_CAPABILITIES
   MideaCapabilitiesTextSensor* capabilities_text_{nullptr};
-  bool capabilities_requested_{false};
 #endif
 #ifdef USE_MIDEA_DEHUM_PROTOCOL
   MideaProtocolTextSensor* protocol_text_{nullptr};

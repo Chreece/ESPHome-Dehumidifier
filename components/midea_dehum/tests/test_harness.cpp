@@ -136,6 +136,17 @@ int main(int argc, char** argv) {
   printf("ESPHome Dehumidifier Test Harness\\n");
   printf("==================================\\n");
 
+  if (strcmp(mode, "fan") == 0) return run_fan_capability_tests() > 0 ? 1 : 0;
+  if (strcmp(mode, "fan-adjacent") == 0) {
+    int total = 0;
+    total += run_test("Fan command V1 feedback", test_fan);
+    total += run_test("Fan command V2 feedback", test_v2_cmd_fan);
+    total += run_test("Fan ramp readback", test_e2e_fan_ramp);
+    total += run_test("Concurrent V1 fan feedback", test_e2e_concurrent);
+    total += run_test("Concurrent V2 fan feedback", test_e2e_v2_concurrent);
+    return total > 0 ? 1 : 0;
+  }
+
   if (strcmp(mode, "all") == 0 || strcmp(mode, "v1") == 0 ||
       strcmp(mode, "v2") == 0) {
 
@@ -277,6 +288,6 @@ int main(int argc, char** argv) {
     return total > 0 ? 1 : 0;
   }
 
-  printf("Usage: %s [v1|v2|all]\\n", argv[0]);
+  printf("Usage: %s [v1|v2|all|fan|fan-adjacent]\\n", argv[0]);
   return 1;
 }

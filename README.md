@@ -149,24 +149,56 @@ For an adjustable humidity target, select **Setpoint** (manual dehumidification)
 
 In **Continuous**, many units keep reporting a stored target such as 50% while drying below it. The climate entity and optional target number show the value returned by the appliance in this preset. The `Drying` action is an estimate based on the selected preset, power and status flags. A full or removed tank or a defrost cycle can put the action back to `Idle`.
 
-### Fan speed count
+### Automatic fan speeds
 
-The number of fan speeds depends on the appliance, independently of its UART
-protocol. If a three-speed unit such as the Comfee CCDF reports its middle speed
-as High when V2 is active, add this to **that device's** existing block:
+Fan capabilities are detected separately from the UART protocol. Leave
+`fan_speed_count` out of your YAML to use automatic detection with either V1 or
+V2. No device-name rule or model-specific setting is required.
 
-```yaml
-midea_dehum:
-  # Keep the device's existing id, uart_id and other options here.
-  fan_speed_count: 3
-```
+The component queries the appliance's capabilities even when the optional
+capabilities text sensor is absent. Recognized responses select **Low/High**,
+**Low/Medium/High**, or **Auto only**. The detected profile is cached through
+ESPHome preferences and restored when available at the next boot; a fresh
+capability response can update it. The cache belongs to the ESPHome component
+configuration, not a verified appliance identity, so fresh status observations
+can expand cached options when the appliance returns no recognized capability
+response. Fan state in Home Assistant follows the appliance's response, so
+sending a command alone does not confirm that the requested speed took effect.
+Changes to humidity, timers, or other features preserve the fan value reported
+by the appliance.
 
-`fan_speed_count` accepts `2` (Low/High) or `3` (Low/Medium/High). It controls the
-fan modes advertised to Home Assistant, command encoding and status decoding.
-It does not change protocol selection. Omit it on working installations to
-retain their existing behavior. The default remains three-speed mapping for V1
-and two-speed mapping for V2; auto mode retains its existing advertised options.
-Compile and install the firmware after changing this option.
+When the fan profile is unknown, Low/Medium/High remain available as fallback
+choices. A Medium request sends the actual middle value instead of converting
+it to High because V2 is active. Three consistent, valid polled reports of the
+middle value during normal Setpoint or Continuous operation can establish
+three-speed support without sending test commands. This does not exclude Auto:
+repeated Auto feedback can add Auto, and learned Medium and Auto support are
+retained together regardless of observation order or reboot. Passive feedback
+does not establish an exhaustive list; only a fresh capability response does.
+These fallback choices do not guarantee that every appliance supports all
+three manual speeds. Explicit `2` or `3` overrides take precedence over both
+capability responses and passive learning.
+
+At startup, discovery may delay the native API connection by up to eight
+seconds so Home Assistant can receive the detected fan options in its first
+entity listing. If discovery finishes later, or a later response changes the
+profile, updated options appear on the next API reconnect. The log indicates
+when a refresh is needed; reload the affected ESPHome integration if its fan
+options remain stale. The firmware does not force clients to disconnect,
+which also avoids retriggering `api.on_client_connected` automations.
+
+An explicit override is available for appliances that need one:
+
+| `fan_speed_count` | Behavior |
+|---|---|
+| Omitted or `0` | Automatic capability detection; recommended default |
+| `2` | Explicit Low/High override |
+| `3` | Explicit Low/Medium/High override |
+
+Compile and install the updated firmware to use automatic detection. Existing
+explicit `2` or `3` settings remain overrides; remove them or use `0` to enable
+detection. See the [fan protocol notes](components/midea_dehum/protocol_v2.md#fan-capability-profiles)
+for the capability values, fallback rules, and hardware verification limits.
 
 Example YAML with all supported sensors - controls, full example in [dehumidifier.yaml](https://raw.githubusercontent.com/Chreece/ESPHome-Dehumidifier/refs/heads/main/dehumidifier.yaml):
 
@@ -189,7 +221,7 @@ midea_dehum:
   id: midea_dehum_comp
   uart_id: uart_midea
   # protocol_version: 0  # 0=auto-detect (default), 1=V1, 2=V2 — pin if known to speed up boot
-  # fan_speed_count: 3  # Optional: 2 or 3; set only for this appliance's capabilities
+  # fan_speed_count: 0  # Default: automatic; optional overrides: 2=Low/High, 3=Low/Medium/High
   handshake_enabled: false # Optional if you have problems with unknown states on esp boot
   handshake_fallback_timeout: 15000 # Optional, ms to wait for the handshake's final status frame before polling anyway. 0=wait forever. Default: 15000ms
   status_poll_interval: 1000 # Optional, how often should get a status update in ms (1000ms=1sec). Default: 1000ms
@@ -319,6 +351,7 @@ All entities appear automatically in Home Assistant with native ESPHome support.
 | `midea_dehum.cpp` / `midea_dehum.h` | Core component class, climate control, packet dispatch |
 | `midea_dehum_uart.cpp` | Low-level UART transport — frame assembly, CRC, TX/RX |
 | `midea_dehum_state.cpp` | Status frame decoder — parses 36-byte status into component fields |
+| `midea_dehum_fan.cpp` | Fan capability discovery, passive learning and preference cache |
 | `midea_dehum_features.cpp` | Optional feature implementations (ion, pump, beep, sleep, timer, capabilities) |
 | `midea_dehum_protocol.h` | `ProtocolVTable` interface — one struct per version |
 | `midea_dehum_protocol_v1.cpp` | Protocol v1: Chreece original handshake + status logic |

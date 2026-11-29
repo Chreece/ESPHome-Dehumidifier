@@ -146,7 +146,7 @@ class TestMideaDehum : public esphome::midea_dehum::MideaDehumComponent {
   // ── Published climate state (public ESPHome interface) ────────────────────
 
   bool        pub_power()          const { return this->mode != esphome::climate::CLIMATE_MODE_OFF; }
-  int         pub_fan()            const { return static_cast<int>(this->fan_mode); }
+  int         pub_fan()            const { return this->fan_mode.has_value() ? static_cast<int>(*this->fan_mode) : -1; }
   int         pub_swing()          const { return static_cast<int>(this->swing_mode); }
   float       pub_target_hum()     const { return this->target_humidity; }
   float       pub_current_hum()    const { return this->current_humidity; }
@@ -189,6 +189,26 @@ class TestMideaDehum : public esphome::midea_dehum::MideaDehumComponent {
   // Feature commands use inherited production setters, not state overrides.
 };
 
+// Deliver a separate MCU fan readback after a command. Keep the captured
+// operating-state layout and recalculate checksums after changing its fan.
+template<size_t N>
+inline void report_fan_readback(TestMideaDehum& dev, const uint8_t (&capture)[N], uint8_t raw_fan) {
+  std::vector<uint8_t> frame(capture, capture + N);
+  frame[13] = raw_fan;
+  uint8_t crc = 0;
+  for (size_t i = 10; i < N - 2; ++i) {
+    crc ^= frame[i];
+    for (uint8_t bit = 0; bit < 8; ++bit)
+      crc = (crc >> 1) ^ ((crc & 1) ? 0x8C : 0);
+  }
+  frame[N - 2] = crc;
+  uint8_t sum = 0;
+  for (size_t i = 1; i < N - 1; ++i) sum += frame[i];
+  frame.back() = static_cast<uint8_t>(-sum);
+  dev.rx_enqueue(frame.data(), frame.size());
+  dev.loop();
+}
+
 // ══════════════════════════════════════════════════════════════════════════
 //  Assertions
 // ══════════════════════════════════════════════════════════════════════════
@@ -207,6 +227,7 @@ static int failures = 0;
 
 inline int run_test(const char* label, std::function<void()> fn) {
   reset_scheduler();  // prevent stale callbacks from previous tests
+  esphome::reset_test_preferences();
   failures = 0;
   printf("\n=== %s ===\n", label);
   fn();

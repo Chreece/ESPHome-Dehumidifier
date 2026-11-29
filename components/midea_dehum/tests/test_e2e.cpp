@@ -105,15 +105,23 @@ static void test_e2e_fan_ramp() {
   complete_handshake(dev);
 
   dev.cmd_fan(esphome::climate::CLIMATE_FAN_LOW);
+  ASSERT_EQ(dev.pub_fan(), (int)esphome::climate::CLIMATE_FAN_MEDIUM, "Low request waits for actual feedback");
+  report_fan_readback(dev, V1_STATUS_ON, 40);
   ASSERT_EQ(dev.pub_fan(), (int)esphome::climate::CLIMATE_FAN_LOW, "fan LOW published");
 
   dev.cmd_fan(esphome::climate::CLIMATE_FAN_MEDIUM);
+  ASSERT_EQ(dev.pub_fan(), (int)esphome::climate::CLIMATE_FAN_LOW, "Medium request waits for actual feedback");
+  report_fan_readback(dev, V1_STATUS_ON, 60);
   ASSERT_EQ(dev.pub_fan(), (int)esphome::climate::CLIMATE_FAN_MEDIUM, "fan MEDIUM published");
 
   dev.cmd_fan(esphome::climate::CLIMATE_FAN_HIGH);
+  ASSERT_EQ(dev.pub_fan(), (int)esphome::climate::CLIMATE_FAN_MEDIUM, "High request waits for actual feedback");
+  report_fan_readback(dev, V1_STATUS_ON, 80);
   ASSERT_EQ(dev.pub_fan(), (int)esphome::climate::CLIMATE_FAN_HIGH, "fan HIGH published");
 
   dev.cmd_fan(esphome::climate::CLIMATE_FAN_LOW);
+  ASSERT_EQ(dev.pub_fan(), (int)esphome::climate::CLIMATE_FAN_HIGH, "Returning Low waits for actual feedback");
+  report_fan_readback(dev, V1_STATUS_ON, 40);
   ASSERT_EQ(dev.pub_fan(), (int)esphome::climate::CLIMATE_FAN_LOW, "fan back to LOW");
 }
 
@@ -179,6 +187,8 @@ static void test_e2e_concurrent() {
   dev.control(call);
 
   ASSERT(dev.pub_power(), "concurrent: power ON");
+  ASSERT_EQ(dev.pub_fan(), (int)esphome::climate::CLIMATE_FAN_MEDIUM, "Concurrent request does not fabricate High readback");
+  report_fan_readback(dev, V1_STATUS_ON, 80);
   ASSERT(dev.pub_fan() == (int)esphome::climate::CLIMATE_FAN_HIGH, "concurrent: fan HIGH");
   ASSERT(dev.pub_preset() && std::string(dev.pub_preset()) == "Setpoint",
          "concurrent: preset Setpoint");
@@ -339,6 +349,8 @@ static void test_e2e_v2_concurrent() {
   dev.control(call);
 
   ASSERT(dev.pub_power(), "V2 concurrent: power ON");
+  ASSERT_EQ(dev.pub_fan(), (int)esphome::climate::CLIMATE_FAN_LOW, "V2 concurrent request retains actual Low feedback");
+  report_fan_readback(dev, V2_STATUS_ON, 80);
   ASSERT(dev.pub_fan() == (int)esphome::climate::CLIMATE_FAN_HIGH, "V2 concurrent: fan HIGH");
   ASSERT(dev.pub_preset() && std::string(dev.pub_preset()) == "Setpoint",
          "V2 concurrent: preset Setpoint");

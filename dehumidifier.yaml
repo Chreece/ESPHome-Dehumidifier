@@ -51,10 +51,17 @@ midea_dehum:
   # and speeds up boot. Auto-detect adds ~1-2s to first status.
   # protocol_version: 0
 
-  # Optional: the number of speeds on the appliance (2 or 3).
-  # Set 3 for a three-speed appliance using V2, such as the Comfee CCDF.
-  # Omit this to retain the existing protocol-based fan mapping.
-  # fan_speed_count: 3
+  # Fan capabilities are detected automatically, independently of V1/V2.
+  # No capabilities text sensor is required. Recognized profiles are cached.
+  # Omitted or 0 = automatic; explicit 2 = Low/High; 3 = Low/Medium/High.
+  # Automatic detection also supports appliances reporting Auto-only control.
+  # Unknown capabilities keep Low/Medium/High as unconfirmed fallback choices.
+  # Repeated valid Auto feedback can also add Auto to those fallback choices.
+  # Fresh feedback may expand cached options if no fresh capabilities arrive.
+  # Learned Medium and Auto support are retained together across reboots.
+  # Startup discovery can delay the API by up to 8 seconds. If options change
+  # later, reload this device's ESPHome integration to refresh the HA list.
+  # fan_speed_count: 0
 
   # 🆕 Optional: Rename display modes to match your device's front panel.
   # For example, your unit may label these as “Cont”, “Dry”, or “Smart”.
